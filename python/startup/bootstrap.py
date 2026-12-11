@@ -7,6 +7,7 @@
 # By accessing, using, copying or modifying this work you indicate your
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
+import importlib.util
 import os
 import sys
 
@@ -15,6 +16,22 @@ import sgtk
 import sgtk.platform.framework
 
 logger = sgtk.LogManager.get_logger(__name__)
+
+# Set to 1 to use the UXP plugin instead of the CEP extension.
+UXP_SWITCH_ENV_VAR = "SHOTGUN_ADOBE_PHOTOSHOP_UXP"
+
+
+def uxp_enabled():
+    """
+    :returns: True if the UXP plugin should be used instead of the CEP
+        extension.
+    """
+    return os.environ.get(UXP_SWITCH_ENV_VAR, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 class EngineConfigurationError(sgtk.TankError):
@@ -74,6 +91,71 @@ def compute_environment():
     env["PYTHONPATH"] = os.environ["PYTHONPATH"]
 
     return env
+
+
+def compute_uxp_environment(context, engine_name):
+    """
+    Starts the engine for the UXP plugin and returns the env vars Photoshop
+    needs to connect to it.
+
+    With CEP, the extension starts the engine from inside Photoshop. A UXP
+    plugin can't start processes, so the launcher starts the engine in its own
+    Python process, listening on a free port. Photoshop gets the port and a
+    token in its environment, which the plugin reads when its panel opens.
+
+    :param context: The context to start the engine in.
+    :param str engine_name: The engine's instance name.
+    :returns: dictionary of env var string key/value pairs.
+    """
+    framework_location = _get_adobe_framework_location()
+    if framework_location is None:
+        raise EngineConfigurationError(
+            "The tk-framework-adobe could not be found in the current environment. Please check the log for more information."
+        )
+
+    uxp_startup = _load_framework_module(
+        framework_location, "tk_framework_adobe_utils", "uxp_startup"
+    )
+
+    connection_env = uxp_startup.connection_environment()
+    serialized_context = context.serialize()
+
+    engine_env = dict(connection_env)
+    engine_env.update(
+        {
+            "TANK_CONTEXT": serialized_context,
+            "TANK_ENGINE": engine_name,
+            "SHOTGUN_ENGINE": "tk-photoshopcc",
+            "SHOTGUN_ADOBE_APPID": "PHSP",
+            "PYTHONPATH": os.environ["PYTHONPATH"],
+        }
+    )
+    log_path = os.path.join(
+        sgtk.LogManager().log_folder, "tk-photoshopcc-uxp-process.log"
+    )
+    uxp_startup.start_engine_process(sys.executable, engine_env, log_path, logger)
+
+    # SHOTGUN_ADOBE_FRAMEWORK_LOCATION is left out on purpose: the CEP
+    # extension only starts its own engine when it's set.
+    env = dict(connection_env)
+    env["TANK_CONTEXT"] = serialized_context
+    return env
+
+
+def _load_framework_module(framework_location, package, module):
+    """
+    Loads a module from the framework's python folder by path. It isn't added
+    to sys.modules, so each launch uses the configured framework's version.
+    """
+    path = os.path.join(framework_location, "python", package, module + ".py")
+    spec = importlib.util.spec_from_file_location(
+        "tk_photoshopcc_startup_" + module, path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("Failed to load %s" % path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
 def _get_adobe_framework_location():

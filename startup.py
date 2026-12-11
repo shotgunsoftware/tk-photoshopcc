@@ -10,9 +10,11 @@
 
 import importlib.util
 import os
+import re
 import sys
 
 
+from sgtk import TankError
 from sgtk.platform import SoftwareLauncher, SoftwareVersion, LaunchInformation
 
 
@@ -59,25 +61,26 @@ class PhotoshopLauncher(SoftwareLauncher):
 
     SUPPORTED_PLATFORMS = ["darwin", "win32"]
 
+    # Photoshop versions supported with the CEP extension and the UXP plugin.
+    MINIMUM_CEP_VERSION = "2015.5"
+    MINIMUM_UXP_VERSION = "2025"
+
     @property
     def minimum_supported_version(self):
         """
         The minimum software version that is supported by the launcher.
         """
-        return "2015.5"
+        if self._uxp_enabled():
+            return self.MINIMUM_UXP_VERSION
+        return self.MINIMUM_CEP_VERSION
 
-    def prepare_launch(self, exec_path, args, file_to_open=None):
+    def _load_bootstrap(self):
         """
-        Prepares an environment to launch Photoshop so that will automatically
-        load Toolkit after startup.
-
-        :param str exec_path: Path to Maya executable to launch.
-        :param str args: Command line arguments as strings.
-        :param str file_to_open: (optional) Full path name of a file to open on launch.
-        :returns: :class:`LaunchInformation` instance
+        Imports python/startup/bootstrap.py, once per launcher.
         """
+        if getattr(self, "_bootstrap", None) is not None:
+            return self._bootstrap
 
-        # find the bootstrap script and import it.
         # note: all the business logic for how to launch is
         #       located in the python/startup folder to be compatible
         #       with older versions of the launch workflow
@@ -94,9 +97,57 @@ class PhotoshopLauncher(SoftwareLauncher):
             )
         bootstrap = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bootstrap)
+        self._bootstrap = bootstrap
+        return bootstrap
+
+    def _uxp_enabled(self):
+        """
+        :returns: True if SHOTGUN_ADOBE_PHOTOSHOP_UXP selects the UXP plugin.
+        """
+        return self._load_bootstrap().uxp_enabled()
+
+    def _check_uxp_version(self, exec_path):
+        """
+        Raises if the executable is a Photoshop version older than the UXP
+        plugin supports. Executables configured outside the usual install
+        folders aren't checked by the software scan, so check the path here.
+        """
+        match = re.search(r"Photoshop (?:CC )?(\d{4})", exec_path)
+        if match and int(match.group(1)) < int(self.MINIMUM_UXP_VERSION):
+            raise TankError(
+                "Photoshop %s doesn't support the Flow Production Tracking UXP "
+                "plugin. Use Photoshop %s or later, or unset %s to use the CEP "
+                "extension."
+                % (
+                    match.group(1),
+                    self.MINIMUM_UXP_VERSION,
+                    "SHOTGUN_ADOBE_PHOTOSHOP_UXP",
+                )
+            )
+
+    def prepare_launch(self, exec_path, args, file_to_open=None):
+        """
+        Prepares an environment to launch Photoshop so that will automatically
+        load Toolkit after startup.
+
+        :param str exec_path: Path to Maya executable to launch.
+        :param str args: Command line arguments as strings.
+        :param str file_to_open: (optional) Full path name of a file to open on launch.
+        :returns: :class:`LaunchInformation` instance
+        """
+
+        # find the bootstrap script and import it.
+        bootstrap = self._load_bootstrap()
 
         # determine all environment variables
-        required_env = bootstrap.compute_environment()
+        if bootstrap.uxp_enabled():
+            self.logger.debug("Launching Photoshop with the UXP plugin.")
+            self._check_uxp_version(exec_path)
+            required_env = bootstrap.compute_uxp_environment(
+                self.context, self.engine_name
+            )
+        else:
+            required_env = bootstrap.compute_environment()
 
         # Add std context and site info to the env
         std_env = self.get_standard_plugin_environment()

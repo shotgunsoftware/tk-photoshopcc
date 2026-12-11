@@ -62,4 +62,4 @@ minimum_python_version: "3.9"
 
 frameworks:
   - {"name": "tk-framework-shotgunutils", "version": "v5.x.x"}
-  - {"name": "tk-framework-adobe", "version": "v1.x.x"}
+  - {"name": "tk-framework-adobe", "version": "v1.x.x", "minimum_version": "v1.3.0"}

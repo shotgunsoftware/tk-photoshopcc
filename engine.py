@@ -24,6 +24,21 @@ import sgtk
 from sgtk.util.filesystem import ensure_folder_exists
 
 
+def _number_from_env(names, default, cast=float):
+    """
+    Reads a number from the first of the given environment variables that is
+    set, falling back to the default if none is set or the value isn't a number.
+    """
+    for name in names:
+        value = os.environ.get(name)
+        if value is not None and value.strip():
+            try:
+                return cast(float(value))
+            except ValueError:
+                break
+    return default
+
+
 class PhotoshopCCEngine(sgtk.platform.Engine):
     """
     A Photoshop CC engine for Shotgun Toolkit.
@@ -37,24 +52,33 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
     # Backwards compatibility added to support tk-photoshop environment vars.
     # https://community.shotgridsoftware.com/t/adobe-engine-crashing-on-long-operations/8329
-    SHOTGUN_ADOBE_HEARTBEAT_INTERVAL = os.environ.get(
-        "SHOTGUN_ADOBE_HEARTBEAT_INTERVAL",
-        os.environ.get(
-            "SGTK_PHOTOSHOP_HEARTBEAT_INTERVAL",
-            1.0,
-        ),
+    SHOTGUN_ADOBE_HEARTBEAT_INTERVAL = _number_from_env(
+        ["SHOTGUN_ADOBE_HEARTBEAT_INTERVAL", "SGTK_PHOTOSHOP_HEARTBEAT_INTERVAL"],
+        1.0,
     )
-    SHOTGUN_ADOBE_HEARTBEAT_TOLERANCE = os.environ.get(
-        "SHOTGUN_ADOBE_HEARTBEAT_TOLERANCE",
-        os.environ.get(
-            "SGTK_PHOTOSHOP_HEARTBEAT_TOLERANCE",
-            2,
-        ),
+    SHOTGUN_ADOBE_HEARTBEAT_TOLERANCE = _number_from_env(
+        ["SHOTGUN_ADOBE_HEARTBEAT_TOLERANCE", "SGTK_PHOTOSHOP_HEARTBEAT_TOLERANCE"],
+        2,
+        cast=int,
     )
     SHOTGUN_ADOBE_NETWORK_DEBUG = (
         "SGTK_PHOTOSHOP_NETWORK_DEBUG" in os.environ
         or "SHOTGUN_ADOBE_NETWORK_DEBUG" in os.environ
     )
+
+    # Set by the launcher when the UXP plugin is used instead of the CEP
+    # extension. See python/startup/bootstrap.py.
+    SHOTGUN_ADOBE_UXP_PORT = os.environ.get("SHOTGUN_ADOBE_UXP_PORT")
+    SHOTGUN_ADOBE_UXP_TOKEN = os.environ.get("SHOTGUN_ADOBE_UXP_TOKEN")
+
+    # Seconds to wait for the UXP plugin to connect before quitting, unless
+    # SHOTGUN_ADOBE_UXP_CONNECT_TIMEOUT says otherwise. The plugin connects when
+    # its panel opens, so this leaves time for the user to open it.
+    UXP_CONNECT_TIMEOUT = 600.0
+
+    # Seconds after start-up before telling the user to open the panel, if it
+    # hasn't connected. Photoshop itself can take a while to start.
+    UXP_PANEL_HINT_DELAY = 90.0
 
     TEST_SCRIPT_BASENAME = "run_tests.py"
 
@@ -123,7 +147,9 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # this in ExtendScript, because it's the parent process of any CEP and
         # Python processes that get spawned. By setting it at the top, it'll be
         # propagated down to any of Photoshop's subprocesses.
-        if "TANK_CONTEXT" in os.environ:
+        # The UXP plugin has no ExtendScript proxy, and the engine doesn't
+        # restart with it yet, so there's no context to keep there.
+        if "TANK_CONTEXT" in os.environ and not self.uxp_mode:
             self.adobe.dollar.setenv("TANK_CONTEXT", new_context.serialize())
 
     ############################################################################
@@ -144,12 +170,15 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
         # get the adobe instance. it may have been initialized already by a
         # previous instance of the engine. if not, initialize a new one.
-        self._adobe = self.__tk_photoshopcc.AdobeBridge.get_or_create(
-            identifier=self.instance_name,
-            port=self.SHOTGUN_ADOBE_PORT,
-            logger=self.logger,
-            network_debug=self.SHOTGUN_ADOBE_NETWORK_DEBUG,
-        )
+        if self.uxp_mode:
+            self._create_uxp_bridge()
+        else:
+            self._adobe = self.__tk_photoshopcc.AdobeBridge.get_or_create(
+                identifier=self.instance_name,
+                port=self.SHOTGUN_ADOBE_PORT,
+                logger=self.logger,
+                network_debug=self.SHOTGUN_ADOBE_NETWORK_DEBUG,
+            )
 
         self.logger.debug("Network debug logging is %s" % self._adobe.network_debug)
 
@@ -218,6 +247,11 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         log_file = sgtk.LogManager().base_file_handler.baseFilename
         self.adobe.send_log_file_path(log_file)
 
+        # The UXP plugin can't list documents yet, and the engine doesn't
+        # restart with it, so there's no context cache to restore.
+        if self.uxp_mode:
+            return
+
         # If there's more than one document open at the time that the engine is
         # started up, then we're in a situation where we very likely were restarted.
         # In that case, we need to try to retrieve a stored cache of serialized
@@ -260,6 +294,12 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # No longer poll for new messages from this engine.
         if self._CHECK_CONNECTION_TIMER:
             self._CHECK_CONNECTION_TIMER.stop()
+
+        if self.uxp_mode:
+            self._stop_uxp_timers()
+            self.adobe.connected.disconnect(self._on_uxp_connected)
+            self.adobe.disconnected.disconnect(self._on_uxp_disconnected)
+            self.adobe.listen_failed.disconnect(self._on_uxp_listen_failed)
 
         # We're going to hide and force the garbage collection of any dialogs
         # that we know about. This will stop memory leaks, and is also prudent
@@ -305,6 +345,9 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
         # Sets up the heartbeat timer to run asynchronously.
         self.__setup_connection_timer(force=True)
+
+        if self.uxp_mode:
+            self._start_uxp_timers()
 
     def register_command(self, name, callback, properties=None):
         """
@@ -597,6 +640,15 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         :returns: A {"name": application name, "version": application version}
                   dictionary.
         """
+        if self.uxp_mode:
+            # The plugin reports the version in its handshake.
+            bridge = getattr(self, "_adobe", None)
+            info = (bridge.host_info if bridge else None) or {}
+            return {
+                "name": "Adobe Photoshop",
+                "version": info.get("version") or "unknown",
+            }
+
         if not self.adobe:
             # Don't error out if the bridge was not yet started
             return ("Adobe Photoshop", "unknown")
@@ -940,6 +992,137 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             sys.path = original_sys_path
 
     ############################################################################
+    # UXP plugin
+
+    def _create_uxp_bridge(self):
+        """
+        Creates the bridge the UXP plugin connects to, and starts its server.
+        """
+        uxp_bridge = self.__tk_photoshopcc.import_uxp_bridge()
+        framework = self.frameworks.get("tk-framework-adobe")
+        self._adobe = uxp_bridge.UXPBridge.get_or_create(
+            identifier=self.instance_name,
+            port=self.SHOTGUN_ADOBE_UXP_PORT,
+            token=self.SHOTGUN_ADOBE_UXP_TOKEN,
+            logger=self.logger,
+            network_debug=self.SHOTGUN_ADOBE_NETWORK_DEBUG,
+            engine_name=self.name,
+            engine_version=self.version,
+            framework_version=framework.version if framework else None,
+        )
+        self._uxp_connect_timeout = uxp_bridge.float_from_env(
+            "SHOTGUN_ADOBE_UXP_CONNECT_TIMEOUT", self.UXP_CONNECT_TIMEOUT, self.logger
+        )
+        self._uxp_timers = []
+        self._uxp_panel_hint = None
+        self._uxp_metrics_logged = False
+        self.adobe.connected.connect(self._on_uxp_connected)
+        self.adobe.disconnected.connect(self._on_uxp_disconnected)
+        self.adobe.listen_failed.connect(self._on_uxp_listen_failed)
+
+    def _start_uxp_timers(self):
+        """
+        Quits if the plugin never connects, and tells the user to open the
+        panel if it's slow to.
+        """
+        from sgtk.platform.qt import QtCore
+
+        self._stop_uxp_timers()
+        if self.adobe.is_connected:
+            return
+        for delay, callback in (
+            (self.UXP_PANEL_HINT_DELAY, self._show_uxp_panel_hint),
+            (self._uxp_connect_timeout, self._on_uxp_connect_timeout),
+        ):
+            timer = QtCore.QTimer(QtCore.QCoreApplication.instance())
+            timer.setSingleShot(True)
+            timer.timeout.connect(callback)
+            timer.start(int(delay * 1000))
+            self._uxp_timers.append(timer)
+
+    def _stop_uxp_timers(self):
+        for timer in self._uxp_timers:
+            timer.stop()
+        self._uxp_timers = []
+
+    def _on_uxp_connected(self):
+        """
+        Sends the engine's state to the newly connected plugin.
+        """
+        self._stop_uxp_timers()
+        if self._uxp_panel_hint:
+            self._uxp_panel_hint.close()
+            self._uxp_panel_hint = None
+
+        self.logger.info("Connected to the Photoshop panel.")
+        if not self._uxp_metrics_logged:
+            self._uxp_metrics_logged = True
+            host_info = self.host_info
+            self.log_user_attribute_metric(
+                "%s Version" % host_info["name"], host_info["version"]
+            )
+            self.logger.debug("Adobe Product: %s" % host_info["name"])
+            self.logger.debug("Adobe Version: %s" % host_info["version"])
+
+        self.__send_state()
+        self.adobe.send_log_file_path(sgtk.LogManager().base_file_handler.baseFilename)
+
+    def _on_uxp_disconnected(self):
+        """
+        The panel closed its connection, normally because Photoshop quit.
+        """
+        from sgtk.platform.qt import QtCore
+
+        self.logger.info("The Photoshop panel disconnected. Shutting down the engine.")
+        QtCore.QCoreApplication.instance().quit()
+
+    def _on_uxp_connect_timeout(self):
+        from sgtk.platform.qt import QtCore
+
+        if self.adobe.is_connected:
+            return
+        self.logger.warning(
+            "The Photoshop panel didn't connect within %.0f s. Shutting down the "
+            "engine. To use Flow Production Tracking, quit Photoshop, launch it "
+            "again from Flow Production Tracking and open the panel."
+            % self._uxp_connect_timeout
+        )
+        QtCore.QCoreApplication.instance().quit()
+
+    def _on_uxp_listen_failed(self, message):
+        from sgtk.platform.qt import QtCore
+
+        self.logger.error(
+            "The engine couldn't wait for the Photoshop panel to connect: %s" % message
+        )
+        QtCore.QCoreApplication.instance().quit()
+
+    def _show_uxp_panel_hint(self):
+        """
+        Tells the user to open the panel, which is what loads the plugin.
+        """
+        if self.adobe.is_connected or self._uxp_panel_hint:
+            return
+        from sgtk.platform.qt import QtGui
+
+        self.logger.info("The Photoshop panel hasn't connected yet.")
+        # Not modal: a modal dialog would run its own event loop.
+        message_box = QtGui.QMessageBox(self._get_dialog_parent())
+        message_box.setWindowTitle("Flow Production Tracking")
+        message_box.setIcon(QtGui.QMessageBox.Information)
+        message_box.setText("Open the Flow Production Tracking panel in Photoshop.")
+        message_box.setInformativeText(
+            "In Photoshop, open the Plugins menu and choose Flow Production "
+            "Tracking. The panel connects when it opens."
+        )
+        message_box.setStandardButtons(QtGui.QMessageBox.Ok)
+        message_box.setModal(False)
+        message_box.show()
+        message_box.raise_()
+        message_box.activateWindow()
+        self._uxp_panel_hint = message_box
+
+    ############################################################################
     # properties
 
     @property
@@ -948,6 +1131,14 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         The handle to the Adobe RPC API.
         """
         return self._adobe
+
+    @property
+    def uxp_mode(self):
+        """
+        True when the engine talks to the UXP plugin rather than the CEP
+        extension.
+        """
+        return bool(self.SHOTGUN_ADOBE_UXP_PORT)
 
     @property
     def app_id(self):
@@ -1494,6 +1685,11 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
                            even if one already exists. When this occurs,
                            if a timer already exists, it will be stopped.
         """
+        if self.uxp_mode:
+            # The UXP bridge keeps the connection alive itself and delivers
+            # messages through the Qt event loop.
+            return
+
         if self._CHECK_CONNECTION_TIMER is None or force:
             self.log_debug("Creating connection timer...")
 
