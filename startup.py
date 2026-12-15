@@ -31,8 +31,8 @@ class PhotoshopLauncher(SoftwareLauncher):
     # strings, these allow us to alter the regex matching for any of the
     # variable components of the path in one place
     COMPONENT_REGEX_LOOKUP = {
-        "version": "[\d.]+",
-        "version_back": "[\d.]+",  # backreference to ensure same version
+        "version": r"[\d.]+",
+        "version_back": r"[\d.]+",  # backreference to ensure same version
     }
 
     # This dictionary defines a list of executable template strings for each

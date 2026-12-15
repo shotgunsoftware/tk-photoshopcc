@@ -113,6 +113,17 @@ def compute_uxp_environment(context, engine_name):
             "The tk-framework-adobe could not be found in the current environment. Please check the log for more information."
         )
 
+    # An older CEP extension left installed would open its panel next to the
+    # UXP plugin's. Updating it gets the version that stays inactive.
+    try:
+        _ensure_framework_is_installed(framework_location, install_if_missing=False)
+    except Exception:
+        logger.warning(
+            "Couldn't update the installed CEP extension. Its panel might "
+            "open next to the UXP plugin's.",
+            exc_info=True,
+        )
+
     uxp_startup = _load_framework_module(
         framework_location, "tk_framework_adobe_utils", "uxp_startup"
     )
@@ -211,10 +222,13 @@ def _get_adobe_framework_location():
     return desc.get_path()
 
 
-def _ensure_framework_is_installed(framework_location):
+def _ensure_framework_is_installed(framework_location, install_if_missing=True):
     """
     This method calls the frameworks CEP extension installation
     logic.
+
+    :param bool install_if_missing: If False, only update an extension that's
+        already installed.
     """
 
     # TODO: The following import should be replaced with
@@ -228,4 +242,6 @@ def _ensure_framework_is_installed(framework_location):
     sys.path.remove(bootstrap_python_path)
 
     # installing the CEP extension.
-    startup_utils.ensure_extension_up_to_date(logger)
+    startup_utils.ensure_extension_up_to_date(
+        logger, install_if_missing=install_if_missing
+    )
