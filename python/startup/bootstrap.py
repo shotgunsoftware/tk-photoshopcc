@@ -241,7 +241,9 @@ def _ensure_framework_is_installed(framework_location, install_if_missing=True):
 
     sys.path.remove(bootstrap_python_path)
 
-    # installing the CEP extension.
-    startup_utils.ensure_extension_up_to_date(
-        logger, install_if_missing=install_if_missing
-    )
+    # installing the CEP extension. The default call stays as it was, so it
+    # still works with framework versions without install_if_missing.
+    if install_if_missing:
+        startup_utils.ensure_extension_up_to_date(logger)
+    else:
+        startup_utils.ensure_extension_up_to_date(logger, install_if_missing=False)
