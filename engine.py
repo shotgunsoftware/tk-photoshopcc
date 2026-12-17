@@ -7,6 +7,7 @@
 # By accessing, using, copying or modifying this work you indicate your
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
+import enum
 import logging
 import os
 import subprocess
@@ -43,6 +44,14 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
     """
     A Photoshop CC engine for Shotgun Toolkit.
     """
+
+    class PluginMode(enum.Enum):
+        """
+        The Adobe plugin the engine talks to. See :attr:`plugin_mode`.
+        """
+
+        CEP = "cep"
+        UXP = "uxp"
 
     # the maximum size for a generated thumbnail
     MAX_THUMB_SIZE = 512
@@ -149,7 +158,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # propagated down to any of Photoshop's subprocesses.
         # The UXP plugin has no ExtendScript proxy, and the engine doesn't
         # restart with it yet, so there's no context to keep there.
-        if "TANK_CONTEXT" in os.environ and not self.uxp_mode:
+        if "TANK_CONTEXT" in os.environ and self.plugin_mode == self.PluginMode.CEP:
             self.adobe.dollar.setenv("TANK_CONTEXT", new_context.serialize())
 
     ############################################################################
@@ -170,7 +179,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
         # get the adobe instance. it may have been initialized already by a
         # previous instance of the engine. if not, initialize a new one.
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             self._create_uxp_bridge()
         else:
             self._adobe = self.__tk_photoshopcc.AdobeBridge.get_or_create(
@@ -249,7 +258,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
         # The UXP plugin can't list documents yet, and the engine doesn't
         # restart with it, so there's no context cache to restore.
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             return
 
         # If there's more than one document open at the time that the engine is
@@ -295,7 +304,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         if self._CHECK_CONNECTION_TIMER:
             self._CHECK_CONNECTION_TIMER.stop()
 
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             self._stop_uxp_timers()
             self.adobe.connected.disconnect(self._on_uxp_connected)
             self.adobe.disconnected.disconnect(self._on_uxp_disconnected)
@@ -346,7 +355,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # Sets up the heartbeat timer to run asynchronously.
         self.__setup_connection_timer(force=True)
 
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             self._start_uxp_timers()
 
     def register_command(self, name, callback, properties=None):
@@ -640,7 +649,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         :returns: A {"name": application name, "version": application version}
                   dictionary.
         """
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             # The plugin reports the version in its handshake.
             bridge = getattr(self, "_adobe", None)
             info = (bridge.host_info if bridge else None) or {}
@@ -1133,12 +1142,17 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         return self._adobe
 
     @property
-    def uxp_mode(self):
+    def plugin_mode(self):
         """
-        True when the engine talks to the UXP plugin rather than the CEP
-        extension.
+        The Adobe plugin the engine talks to, as a :class:`PluginMode`.
+
+        This is ``PluginMode.UXP`` when the launcher started Photoshop with the
+        UXP plugin, and ``PluginMode.CEP`` otherwise. Compare it explicitly,
+        for example ``engine.plugin_mode == engine.PluginMode.UXP``.
         """
-        return bool(self.SHOTGUN_ADOBE_UXP_PORT)
+        if self.SHOTGUN_ADOBE_UXP_PORT:
+            return self.PluginMode.UXP
+        return self.PluginMode.CEP
 
     @property
     def app_id(self):
@@ -1685,7 +1699,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
                            even if one already exists. When this occurs,
                            if a timer already exists, it will be stopped.
         """
-        if self.uxp_mode:
+        if self.plugin_mode == self.PluginMode.UXP:
             # The UXP bridge keeps the connection alive itself and delivers
             # messages through the Qt event loop.
             return
