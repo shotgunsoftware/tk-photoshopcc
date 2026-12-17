@@ -17,21 +17,44 @@ import sgtk.platform.framework
 
 logger = sgtk.LogManager.get_logger(__name__)
 
-# Set to 1 to use the UXP plugin instead of the CEP extension.
+# Selects the UXP plugin (1) or the CEP extension (0). Overrides the engine's
+# use_uxp_plugin setting when set.
 UXP_SWITCH_ENV_VAR = "SHOTGUN_ADOBE_PHOTOSHOP_UXP"
 
+_TRUE_VALUES = ("1", "true", "yes", "on")
+_FALSE_VALUES = ("0", "false", "no", "off")
 
-def uxp_enabled():
+
+def uxp_switch_from_env():
     """
+    :returns: True or False if SHOTGUN_ADOBE_PHOTOSHOP_UXP is set to a value
+        that turns the UXP plugin on or off, otherwise None.
+    """
+    value = os.environ.get(UXP_SWITCH_ENV_VAR, "").strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    if value:
+        logger.warning(
+            "Ignoring %s=%r: use 1 or 0.",
+            UXP_SWITCH_ENV_VAR,
+            os.environ[UXP_SWITCH_ENV_VAR],
+        )
+    return None
+
+
+def uxp_enabled(setting=False):
+    """
+    :param bool setting: The engine's use_uxp_plugin setting.
     :returns: True if the UXP plugin should be used instead of the CEP
-        extension.
+        extension: SHOTGUN_ADOBE_PHOTOSHOP_UXP if it's set, otherwise the
+        setting.
     """
-    return os.environ.get(UXP_SWITCH_ENV_VAR, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    from_env = uxp_switch_from_env()
+    if from_env is None:
+        return bool(setting)
+    return from_env
 
 
 class EngineConfigurationError(sgtk.TankError):

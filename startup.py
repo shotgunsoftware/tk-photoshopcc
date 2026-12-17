@@ -102,9 +102,13 @@ class PhotoshopLauncher(SoftwareLauncher):
 
     def _uxp_enabled(self):
         """
-        :returns: True if SHOTGUN_ADOBE_PHOTOSHOP_UXP selects the UXP plugin.
+        :returns: True if the UXP plugin should be used:
+            SHOTGUN_ADOBE_PHOTOSHOP_UXP if it's set, otherwise the
+            use_uxp_plugin setting.
         """
-        return self._load_bootstrap().uxp_enabled()
+        return self._load_bootstrap().uxp_enabled(
+            self.get_setting("use_uxp_plugin", False)
+        )
 
     def _check_uxp_version(self, exec_path):
         """
@@ -116,8 +120,8 @@ class PhotoshopLauncher(SoftwareLauncher):
         if match and int(match.group(1)) < int(self.MINIMUM_UXP_VERSION):
             raise TankError(
                 "Photoshop %s doesn't support the Flow Production Tracking UXP "
-                "plugin. Use Photoshop %s or later, or unset %s to use the CEP "
-                "extension."
+                "plugin. Use Photoshop %s or later, or turn off the "
+                "use_uxp_plugin setting (or set %s=0) to use the CEP extension."
                 % (
                     match.group(1),
                     self.MINIMUM_UXP_VERSION,
@@ -140,7 +144,7 @@ class PhotoshopLauncher(SoftwareLauncher):
         bootstrap = self._load_bootstrap()
 
         # determine all environment variables
-        if bootstrap.uxp_enabled():
+        if self._uxp_enabled():
             self.logger.debug("Launching Photoshop with the UXP plugin.")
             self._check_uxp_version(exec_path)
             required_env = bootstrap.compute_uxp_environment(

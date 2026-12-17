@@ -47,6 +47,16 @@ configuration:
         description: Controls whether debug messages should be emitted to the logger
         default_value: false
 
+    use_uxp_plugin:
+        type: bool
+        description:
+          Work in progress, don't use. Launches Photoshop with the Flow
+          Production Tracking UXP plugin instead of the CEP extension. Requires
+          Photoshop 2025 or later. The SHOTGUN_ADOBE_PHOTOSHOP_UXP environment
+          variable overrides this setting when set (1 for the UXP plugin, 0 for
+          the CEP extension).
+        default_value: false
+
 
 # the Shotgun fields that this engine needs in order to operate correctly
 requires_shotgun_fields:

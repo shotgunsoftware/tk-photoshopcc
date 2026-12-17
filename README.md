@@ -20,5 +20,20 @@ This is where you typically go if you want to install an app into a project you 
 working on. For an overview of all the Apps and Engines in the Toolkit App Store,
 click here: https://help.autodesk.com/view/SGDEV/ENU/?contextId=PC_TOOLKIT_APPS
 
+## UXP plugin (work in progress)
+
+**Don't use this in production.** The engine is moving from Adobe's CEP
+extension to a UXP plugin. Until that work is finished, the CEP extension stays
+the default and the UXP plugin only connects to the engine.
+
+To try it, launch Photoshop 2025 or later with either of these:
+
+- The engine setting `use_uxp_plugin: true`.
+- The environment variable `SHOTGUN_ADOBE_PHOTOSHOP_UXP=1` in the environment
+  that starts the Flow Production Tracking desktop app. When it's set, it
+  overrides the setting: `1` turns the UXP plugin on, `0` turns it off.
+
+The plugin itself is in tk-framework-adobe, in `uxp/`.
+
 ## Have a Question?
 Don't hesitate to contact us! You can find us on https://www.autodesk.com/support
