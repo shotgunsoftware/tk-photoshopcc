@@ -148,7 +148,7 @@ def compute_uxp_environment(context, engine_name):
         )
 
     uxp_startup = _load_framework_module(
-        framework_location, "tk_framework_adobe_utils", "uxp_startup"
+        framework_location, "tk_framework_adobe_utils.uxp.startup"
     )
 
     connection_env = uxp_startup.connection_environment()
@@ -176,14 +176,17 @@ def compute_uxp_environment(context, engine_name):
     return env
 
 
-def _load_framework_module(framework_location, package, module):
+def _load_framework_module(framework_location, dotted_name):
     """
-    Loads a module from the framework's python folder by path. It isn't added
-    to sys.modules, so each launch uses the configured framework's version.
+    Loads a module from the framework's python folder by path, for example
+    ``tk_framework_adobe_utils.uxp.startup``. It isn't added to sys.modules, so
+    each launch uses the configured framework's version. The module must not
+    use relative imports.
     """
-    path = os.path.join(framework_location, "python", package, module + ".py")
+    parts = dotted_name.split(".")
+    path = os.path.join(framework_location, "python", *parts) + ".py"
     spec = importlib.util.spec_from_file_location(
-        "tk_photoshopcc_startup_" + module, path
+        "tk_photoshopcc_startup_" + "_".join(parts), path
     )
     if spec is None or spec.loader is None:
         raise ImportError("Failed to load %s" % path)

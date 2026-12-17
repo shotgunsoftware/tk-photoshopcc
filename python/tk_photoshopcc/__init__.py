@@ -30,7 +30,7 @@ def import_uxp_bridge():
     Imports the framework's UXP bridge module. Only imported when the UXP plugin
     is used, because it needs QtWebSockets.
     """
-    return importlib.import_module(tk_framework_adobe.__name__ + ".uxp_bridge")
+    return importlib.import_module(tk_framework_adobe.__name__ + ".uxp.bridge")
 
 
 shotgun_data = sgtk.platform.import_framework(
