@@ -8,6 +8,7 @@
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
 
+import importlib
 import sys
 import sgtk
 
@@ -17,6 +18,19 @@ adobe_bridge = sgtk.platform.import_framework(
 
 
 AdobeBridge = adobe_bridge.AdobeBridge
+
+
+tk_framework_adobe = sgtk.platform.import_framework(
+    "tk-framework-adobe", "tk_framework_adobe"
+)
+
+
+def import_uxp_bridge():
+    """
+    Imports the framework's UXP bridge module. Only imported when the UXP plugin
+    is used, because it needs QtWebSockets.
+    """
+    return importlib.import_module(tk_framework_adobe.__name__ + ".uxp.bridge")
 
 
 shotgun_data = sgtk.platform.import_framework(

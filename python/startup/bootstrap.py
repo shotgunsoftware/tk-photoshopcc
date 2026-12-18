@@ -7,6 +7,7 @@
 # By accessing, using, copying or modifying this work you indicate your
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
+import importlib.util
 import os
 import sys
 
@@ -15,6 +16,45 @@ import sgtk
 import sgtk.platform.framework
 
 logger = sgtk.LogManager.get_logger(__name__)
+
+# Selects the UXP plugin (1) or the CEP extension (0). Overrides the engine's
+# use_uxp_plugin setting when set.
+UXP_SWITCH_ENV_VAR = "SHOTGUN_ADOBE_PHOTOSHOP_UXP"
+
+_TRUE_VALUES = ("1", "true", "yes", "on")
+_FALSE_VALUES = ("0", "false", "no", "off")
+
+
+def uxp_switch_from_env():
+    """
+    :returns: True or False if SHOTGUN_ADOBE_PHOTOSHOP_UXP is set to a value
+        that turns the UXP plugin on or off, otherwise None.
+    """
+    value = os.environ.get(UXP_SWITCH_ENV_VAR, "").strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    if value:
+        logger.warning(
+            "Ignoring %s=%r: use 1 or 0.",
+            UXP_SWITCH_ENV_VAR,
+            os.environ[UXP_SWITCH_ENV_VAR],
+        )
+    return None
+
+
+def uxp_enabled(setting=False):
+    """
+    :param bool setting: The engine's use_uxp_plugin setting.
+    :returns: True if the UXP plugin should be used instead of the CEP
+        extension: SHOTGUN_ADOBE_PHOTOSHOP_UXP if it's set, otherwise the
+        setting.
+    """
+    from_env = uxp_switch_from_env()
+    if from_env is None:
+        return bool(setting)
+    return from_env
 
 
 class EngineConfigurationError(sgtk.TankError):
@@ -76,6 +116,85 @@ def compute_environment():
     return env
 
 
+def compute_uxp_environment(context, engine_name):
+    """
+    Starts the engine for the UXP plugin and returns the env vars Photoshop
+    needs to connect to it.
+
+    With CEP, the extension starts the engine from inside Photoshop. A UXP
+    plugin can't start processes, so the launcher starts the engine in its own
+    Python process, listening on a free port. Photoshop gets the port and a
+    token in its environment, which the plugin reads when its panel opens.
+
+    :param context: The context to start the engine in.
+    :param str engine_name: The engine's instance name.
+    :returns: dictionary of env var string key/value pairs.
+    """
+    framework_location = _get_adobe_framework_location()
+    if framework_location is None:
+        raise EngineConfigurationError(
+            "The tk-framework-adobe could not be found in the current environment. Please check the log for more information."
+        )
+
+    # An older CEP extension left installed would open its panel next to the
+    # UXP plugin's. Updating it gets the version that stays inactive.
+    try:
+        _ensure_framework_is_installed(framework_location, install_if_missing=False)
+    except Exception:
+        logger.warning(
+            "Couldn't update the installed CEP extension. Its panel might "
+            "open next to the UXP plugin's.",
+            exc_info=True,
+        )
+
+    uxp_startup = _load_framework_module(
+        framework_location, "tk_framework_adobe_utils.uxp.startup"
+    )
+
+    connection_env = uxp_startup.connection_environment()
+    serialized_context = context.serialize()
+
+    engine_env = dict(connection_env)
+    engine_env.update(
+        {
+            "TANK_CONTEXT": serialized_context,
+            "TANK_ENGINE": engine_name,
+            "SHOTGUN_ENGINE": "tk-photoshopcc",
+            "SHOTGUN_ADOBE_APPID": "PHSP",
+            "PYTHONPATH": os.environ["PYTHONPATH"],
+        }
+    )
+    log_path = os.path.join(
+        sgtk.LogManager().log_folder, "tk-photoshopcc-uxp-process.log"
+    )
+    uxp_startup.start_engine_process(sys.executable, engine_env, log_path, logger)
+
+    # SHOTGUN_ADOBE_FRAMEWORK_LOCATION is left out on purpose: the CEP
+    # extension only starts its own engine when it's set.
+    env = dict(connection_env)
+    env["TANK_CONTEXT"] = serialized_context
+    return env
+
+
+def _load_framework_module(framework_location, dotted_name):
+    """
+    Loads a module from the framework's python folder by path, for example
+    ``tk_framework_adobe_utils.uxp.startup``. It isn't added to sys.modules, so
+    each launch uses the configured framework's version. The module must not
+    use relative imports.
+    """
+    parts = dotted_name.split(".")
+    path = os.path.join(framework_location, "python", *parts) + ".py"
+    spec = importlib.util.spec_from_file_location(
+        "tk_photoshopcc_startup_" + "_".join(parts), path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("Failed to load %s" % path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
 def _get_adobe_framework_location():
     """
     This helper method will query the current disc-location for the configured
@@ -129,10 +248,13 @@ def _get_adobe_framework_location():
     return desc.get_path()
 
 
-def _ensure_framework_is_installed(framework_location):
+def _ensure_framework_is_installed(framework_location, install_if_missing=True):
     """
     This method calls the frameworks CEP extension installation
     logic.
+
+    :param bool install_if_missing: If False, only update an extension that's
+        already installed.
     """
 
     # TODO: The following import should be replaced with
@@ -145,5 +267,9 @@ def _ensure_framework_is_installed(framework_location):
 
     sys.path.remove(bootstrap_python_path)
 
-    # installing the CEP extension.
-    startup_utils.ensure_extension_up_to_date(logger)
+    # installing the CEP extension. The default call stays as it was, so it
+    # still works with framework versions without install_if_missing.
+    if install_if_missing:
+        startup_utils.ensure_extension_up_to_date(logger)
+    else:
+        startup_utils.ensure_extension_up_to_date(logger, install_if_missing=False)
