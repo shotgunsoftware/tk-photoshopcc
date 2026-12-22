@@ -156,10 +156,11 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # this in ExtendScript, because it's the parent process of any CEP and
         # Python processes that get spawned. By setting it at the top, it'll be
         # propagated down to any of Photoshop's subprocesses.
-        # The UXP plugin has no ExtendScript proxy, and the engine doesn't
-        # restart with it yet, so there's no context to keep there.
-        if "TANK_CONTEXT" in os.environ and self.plugin_mode == self.PluginMode.CEP:
-            self.adobe.dollar.setenv("TANK_CONTEXT", new_context.serialize())
+        if "TANK_CONTEXT" in os.environ:
+            if self.plugin_mode == self.PluginMode.UXP:
+                self._set_uxp_tank_context(new_context)
+            else:
+                self.adobe.dollar.setenv("TANK_CONTEXT", new_context.serialize())
 
     ############################################################################
     # engine initialization
@@ -256,18 +257,27 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         log_file = sgtk.LogManager().base_file_handler.baseFilename
         self.adobe.send_log_file_path(log_file)
 
-        # The UXP plugin can't list documents yet, and the engine doesn't
-        # restart with it, so there's no context cache to restore.
+        # The UXP plugin connects after the engine starts: the cache is
+        # restored when it does (see _on_uxp_connected).
         if self.plugin_mode == self.PluginMode.UXP:
             return
 
+        self._restore_context_cache(len(list(self.adobe.app.documents)))
+
+    def _restore_context_cache(self, document_count):
+        """
+        Restores the path-to-context cache stored by an earlier engine, or
+        clears it.
+
+        :param int document_count: How many documents Photoshop has open.
+        """
         # If there's more than one document open at the time that the engine is
         # started up, then we're in a situation where we very likely were restarted.
         # In that case, we need to try to retrieve a stored cache of serialized
         # context objects from our settings manager. This will allow us to
         # prepopulate our in-memory context cache with the contexts that were
         # known prior to the extension restart.
-        if len(list(self.adobe.app.documents)) > 1:
+        if document_count > 1:
             self.logger.debug("Multiple documents found, loading stored context cache.")
 
             serial_cache = self.__settings_manager.retrieve(
@@ -650,17 +660,14 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
                   dictionary.
         """
         if self.plugin_mode == self.PluginMode.UXP:
-            # The plugin reports the version in its handshake.
-            bridge = getattr(self, "_adobe", None)
-            info = (bridge.host_info if bridge else None) or {}
             return {
                 "name": "Adobe Photoshop",
-                "version": info.get("version") or "unknown",
+                "version": self._uxp_host_version(),
             }
 
-        if not self.adobe:
+        if not getattr(self, "_adobe", None):
             # Don't error out if the bridge was not yet started
-            return ("Adobe Photoshop", "unknown")
+            return {"name": "Adobe Photoshop", "version": "unknown"}
 
         version = self.adobe.app.version
         # app.version just returns 18.1.1 which is not what users see in the UI
@@ -1019,6 +1026,8 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             engine_version=self.version,
             framework_version=framework.version if framework else None,
         )
+        self._uxp_bridge_module = uxp_bridge
+        self._uxp_host_info = None
         self._uxp_connect_timeout = uxp_bridge.float_from_env(
             "SHOTGUN_ADOBE_UXP_CONNECT_TIMEOUT", self.UXP_CONNECT_TIMEOUT, self.logger
         )
@@ -1075,6 +1084,79 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
         self.__send_state()
         self.adobe.send_log_file_path(sgtk.LogManager().base_file_handler.baseFilename)
+        self._check_uxp_documents()
+
+    def _check_uxp_documents(self):
+        """
+        Restores the context cache and follows the active document, when the
+        plugin connects.
+
+        Documents the user opened before the plugin connected sent no events,
+        so the context could be stale. CEP did the same in _check_connection.
+        """
+        try:
+            documents = self.adobe.list_documents()
+        except self._uxp_bridge_module.UXPError as error:
+            self.logger.warning(
+                "Couldn't list Photoshop's documents, so the context might not "
+                "match the active document: %s" % error
+            )
+            return
+
+        self.logger.debug("Photoshop has %d document(s) open." % len(documents))
+        self._restore_context_cache(len(documents))
+
+        active_path = next(
+            (document.path for document in documents if document.active), None
+        )
+        if active_path:
+            self.logger.debug(
+                "There is an active document. Checking to see if a context "
+                "change is required."
+            )
+            self._handle_active_document_change(active_path)
+        else:
+            self.logger.debug(
+                "There is no saved active document, so there is no need to "
+                "change context."
+            )
+
+    def _uxp_host_version(self):
+        """
+        Photoshop's version, from the plugin. Asked once, and
+        taken from the handshake until then.
+
+        :returns: A version string, or ``"unknown"``.
+        """
+        bridge = getattr(self, "_adobe", None)
+        if bridge is None:
+            return "unknown"
+        if self._uxp_host_info is None and bridge.is_connected:
+            try:
+                self._uxp_host_info = bridge.get_host_info() or {}
+            except self._uxp_bridge_module.UXPError as error:
+                # Don't ask again: the handshake has the same version.
+                self.logger.debug("Couldn't get Photoshop's version: %s" % error)
+                self._uxp_host_info = {}
+        info = self._uxp_host_info or bridge.host_info or {}
+        return info.get("version") or "unknown"
+
+    def _set_uxp_tank_context(self, context):
+        """
+        Keeps TANK_CONTEXT in Photoshop's environment up to date, so an engine
+        started again for this Photoshop starts in the same context.
+        """
+        if not self.adobe.is_connected:
+            self.logger.debug(
+                "The Photoshop panel isn't connected: TANK_CONTEXT not updated."
+            )
+            return
+        try:
+            self.adobe.set_environment({"TANK_CONTEXT": context.serialize()})
+        except self._uxp_bridge_module.UXPError as error:
+            self.logger.warning(
+                "Couldn't keep the context in Photoshop's environment: %s" % error
+            )
 
     def _on_uxp_disconnected(self):
         """
@@ -1181,8 +1263,17 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         a context change.
         """
         self._CONTEXT_CHANGES_DISABLED = True
-        yield
-        self._CONTEXT_CHANGES_DISABLED = False
+        try:
+            if self.plugin_mode == self.PluginMode.UXP:
+                # The plugin reports document changes asynchronously, so they
+                # can reach the engine after this block. Have it leave out the
+                # changes made inside the block instead.
+                with self.adobe.document_events_suppressed():
+                    yield
+            else:
+                yield
+        finally:
+            self._CONTEXT_CHANGES_DISABLED = False
 
     @contextmanager
     def heartbeat_disabled(self):
