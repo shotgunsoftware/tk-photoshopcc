@@ -151,7 +151,13 @@ def compute_uxp_environment(context, engine_name):
         framework_location, "tk_framework_adobe_utils.uxp.startup"
     )
 
-    connection_env = uxp_startup.connection_environment()
+    # Until the engine listens, or if it fails, the plugin reads how the engine
+    # is doing from the status file. Like the process log, it's per user and
+    # replaced at each launch.
+    log_folder = sgtk.LogManager().log_folder
+    connection_env = uxp_startup.connection_environment(
+        status_file=os.path.join(log_folder, "tk-photoshopcc-uxp-status.json")
+    )
     serialized_context = context.serialize()
 
     engine_env = dict(connection_env)
@@ -164,9 +170,7 @@ def compute_uxp_environment(context, engine_name):
             "PYTHONPATH": os.environ["PYTHONPATH"],
         }
     )
-    log_path = os.path.join(
-        sgtk.LogManager().log_folder, "tk-photoshopcc-uxp-process.log"
-    )
+    log_path = os.path.join(log_folder, "tk-photoshopcc-uxp-process.log")
     uxp_startup.start_engine_process(sys.executable, engine_env, log_path, logger)
 
     # SHOTGUN_ADOBE_FRAMEWORK_LOCATION is left out on purpose: the CEP

@@ -99,6 +99,16 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         "DEBUG": "debug",
     }
 
+    JS_TO_PY_LOG_LEVEL_MAPPING = {
+        "debug": logging.DEBUG,
+        "info": logging.INFO,
+        "log": logging.INFO,
+        "warn": logging.WARNING,
+        "warning": logging.WARNING,
+        "error": logging.ERROR,
+        "critical": logging.CRITICAL,
+    }
+
     _COMMAND_UID_COUNTER = 0
     _LOCK = threading.Lock()
     _FAILED_PINGS = 0
@@ -201,6 +211,14 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         self.adobe.run_tests_request_received.connect(self._run_tests)
         self.adobe.state_requested.connect(self.__send_state)
 
+        if self.plugin_mode == self.PluginMode.UXP:
+            # The panel can connect while the apps load: show it how far
+            # start-up has got, and where the log is if it fails.
+            base_file_handler = sgtk.LogManager().base_file_handler
+            if base_file_handler:
+                self.adobe.send_log_file_path(base_file_handler.baseFilename)
+            self.adobe.set_startup_progress(0.5, "Loading apps…")
+
         # in order to use frameworks, they have to be imported via
         # import_module. so they're exposed in the bundled python. keep a handle
         # on them for reuse.
@@ -260,6 +278,7 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # The UXP plugin connects after the engine starts: the cache is
         # restored when it does (see _on_uxp_connected).
         if self.plugin_mode == self.PluginMode.UXP:
+            self.adobe.set_ready()
             return
 
         self._restore_context_cache(len(list(self.adobe.app.documents)))
@@ -789,17 +808,22 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # If the _adobe attribute is set, then we can forward logging calls
         # back to the js process via rpc.
         if hasattr(self, "_adobe"):
-            level = self.PY_TO_JS_LOG_LEVEL_MAPPING[record.levelname]
+            level = self.PY_TO_JS_LOG_LEVEL_MAPPING.get(record.levelname, "info")
+            message = record.getMessage()
+
+            # The UXP panel's console shows the traceback of logged exceptions.
+            if self.plugin_mode == self.PluginMode.UXP and record.exc_info:
+                message += "\n" + logging.Formatter().formatException(record.exc_info)
 
             # log the message back to js via rpc
-            self.adobe.log_message(level, record.getMessage())
+            self.adobe.log_message(level, message)
 
         # prior to the _adobe attribute being set, we rely on the js process
         # handling stdout and logging it.
         else:
             # we don't use the handler's format method here because the adobe
             # side expects a certain format.
-            msg_str = "[%s]: %s" % (record.levelname, record.getMessage())
+            msg_str = "[%s]: %s\n" % (record.levelname, record.getMessage())
 
             sys.stdout.write(msg_str)
             sys.stdout.flush()
@@ -935,18 +959,23 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         # manually create a record to log to the standard file handler.
         # we format it to match the regular logs, but tack on the '.js' to
         # indicate that it came from javascript.
+        levelno = self.JS_TO_PY_LOG_LEVEL_MAPPING.get(str(level).lower(), logging.INFO)
         record = logging.makeLogRecord(
             {
-                "levelname": level.upper(),
+                "levelno": levelno,
+                "levelname": logging.getLevelName(levelno),
                 "name": "%s.js" % (self.logger.name,),
                 "msg": message,
             }
         )
 
         # forward this message to the base file handler so that it is logged
-        # appropriately.
-        if sgtk.LogManager().base_file_handler:
-            sgtk.LogManager().base_file_handler.handle(record)
+        # appropriately. It isn't sent through a logger, which would forward it
+        # back to the panel, so the handler's level is checked here: debug
+        # messages are only logged with debug logging on.
+        base_file_handler = sgtk.LogManager().base_file_handler
+        if base_file_handler and levelno >= base_file_handler.level:
+            base_file_handler.handle(record)
 
     def _run_tests(self):
         """
