@@ -114,6 +114,12 @@ class ContextFieldsDisplay(HookBaseClass):
                     other style for use in table data cells.
 
         See the default implementation for usage examples.
+
+        Links: make them with ``self.parent.get_panel_link(url, text)``, or as
+        plain ``<a href="https://...">`` links. Other inline event handlers,
+        such as your own ``onclick``, run in the CEP panel but not in the UXP
+        plugin, which logs a warning for each. UXP also has no ``float``, so
+        lay out with tables or flexbox.
         """
 
         if entity is None:
