@@ -35,5 +35,13 @@ To try it, launch Photoshop 2025 or later with either of these:
 
 The plugin itself is in tk-framework-adobe, in `uxp/`.
 
+### Customized `context_fields_display` hooks
+
+The UXP plugin shows the hook's HTML as the CEP panel does, with one
+difference: UXP never runs inline event handlers. Links made with the engine's
+`get_panel_link`, and plain `<a href="https://...">` links, still open in the
+browser. Any other `onclick`, or other inline handler, does nothing, and the
+plugin logs a warning naming it.
+
 ## Have a Question?
 Don't hesitate to contact us! You can find us on https://www.autodesk.com/support

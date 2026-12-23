@@ -1983,12 +1983,14 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             # clear the find id since we are now processing it
             self.__context_find_uid = None
 
-            # send an error message back to the context header.
+            # send an error message back to the context header, with a link
+            # both panels can open.
+            support_link = self.get_panel_link(sgtk.support_url, sgtk.support_url)
             self.adobe.send_context_display("""
                 There was an error retrieving fields for this context. Please
                 see the logs for the specific error message. If this is a
                 recurring error and you need further assistance, please
-                contact our support team via {}.""".format(sgtk.support_url))
+                contact our support team via {}.""".format(support_link))
             self.logger.error("Failed to query context fields: %s" % (msg,))
 
         elif uid == self.__context_thumb_uid:
@@ -2091,6 +2093,11 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
         """
         Helper method to return an html link to display in the panel and
         will launch the supplied url in the default browser.
+
+        Use it for every link in the context_fields_display hook's HTML. The
+        CEP panel runs the link's onclick handler. The UXP plugin runs no
+        inline handlers: it finds the URL in this handler, or in a plain
+        ``<a href="https://...">``, and opens it itself.
         """
 
         return """
