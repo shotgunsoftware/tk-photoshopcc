@@ -158,7 +158,7 @@ def compute_uxp_environment(context, engine_name):
     connection_env = uxp_startup.connection_environment(
         status_file=os.path.join(log_folder, "tk-photoshopcc-uxp-status.json")
     )
-    serialized_context = context.serialize()
+    serialized_context = context.serialize(use_json=True)
 
     engine_env = dict(connection_env)
     engine_env.update(
