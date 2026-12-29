@@ -170,7 +170,9 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             if self.plugin_mode == self.PluginMode.UXP:
                 self._set_uxp_tank_context(new_context)
             else:
-                self.adobe.dollar.setenv("TANK_CONTEXT", new_context.serialize())
+                self.adobe.dollar.setenv(
+                    "TANK_CONTEXT", new_context.serialize(use_json=True)
+                )
 
     ############################################################################
     # engine initialization
@@ -306,7 +308,12 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             )
 
             for key, value in serial_cache.items():
-                self._CONTEXT_CACHE[key] = sgtk.Context.deserialize(value)
+                try:
+                    self._CONTEXT_CACHE[key] = sgtk.Context.deserialize(value)
+                except Exception:
+                    self.logger.debug(
+                        "Unable to deserialize the stored context for: %s" % key
+                    )
         else:
             # If there are fewer than 2 documents open, we don't need the stored
             # cache, regardless of whether this is a restart situation or a fresh
@@ -1181,7 +1188,9 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
             )
             return
         try:
-            self.adobe.set_environment({"TANK_CONTEXT": context.serialize()})
+            self.adobe.set_environment(
+                {"TANK_CONTEXT": context.serialize(use_json=True)}
+            )
         except self._uxp_bridge_module.UXPError as error:
             self.logger.warning(
                 "Couldn't keep the context in Photoshop's environment: %s" % error
@@ -1912,9 +1921,9 @@ class PhotoshopCCEngine(sgtk.platform.Engine):
 
             serial_cache = dict()
             for k, v in self._CONTEXT_CACHE.items():
-                serial_cache[k] = v.serialize()
+                serial_cache[k] = v.serialize(use_json=True)
 
-            self.logger.debug("Storing context cache: %s" % serial_cache)
+            self.logger.debug("Storing context cache for: %s" % list(serial_cache))
             self.__settings_manager.store(
                 self._CONTEXT_CACHE_KEY,
                 serial_cache,
